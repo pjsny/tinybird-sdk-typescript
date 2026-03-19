@@ -14,6 +14,7 @@ import {
 } from "../../api/local.js";
 import { getWorkspace } from "../../api/workspaces.js";
 import { getBranchDashboardUrl, getLocalDashboardUrl } from "../../api/dashboard.js";
+import { sanitizeBranchName } from "../git.js";
 
 /**
  * Build command options
@@ -27,6 +28,8 @@ export interface BuildCommandOptions {
   tokenOverride?: string;
   /** Override the devMode from config */
   devModeOverride?: DevMode;
+  /** Override branch name (allows building to a specific branch regardless of git branch) */
+  name?: string;
 }
 
 /**
@@ -133,10 +136,16 @@ export async function runBuild(options: BuildCommandOptions = {}): Promise<Build
 
       const localTokens = await getLocalTokens();
 
-      // Determine workspace name: use authenticated workspace name on main branch,
+      // Determine workspace name: --name override takes precedence,
+      // then use authenticated workspace name on main branch,
       // otherwise use branch name (for trunk-based development support)
       let workspaceName: string;
-      if (config.isMainBranch || !config.tinybirdBranch) {
+      if (options.name) {
+        workspaceName = getLocalWorkspaceName(sanitizeBranchName(options.name), config.cwd);
+        if (debug) {
+          console.log(`[debug] Using name override workspace: ${workspaceName}`);
+        }
+      } else if (config.isMainBranch || !config.tinybirdBranch) {
         // On main branch: use the authenticated workspace name
         const authenticatedWorkspace = await getWorkspace({
           baseUrl: config.baseUrl,
@@ -193,11 +202,17 @@ export async function runBuild(options: BuildCommandOptions = {}): Promise<Build
     }
   } else {
     // Branch mode (default)
+    // Resolve effective branch name: --name override takes precedence over git-derived name
+    const effectiveBranchName = options.name
+      ? sanitizeBranchName(options.name)
+      : config.tinybirdBranch;
+
     // Prevent building to main - must use deploy command
     // Skip this check if tokenOverride is provided (dev command passes branch token)
-    const isMainBranch = config.isMainBranch || !config.tinybirdBranch;
+    // Skip this check if --name is provided (user explicitly targets a branch)
+    const isMainBranch = config.isMainBranch || !effectiveBranchName;
 
-    if (isMainBranch && !options.tokenOverride) {
+    if (isMainBranch && !options.tokenOverride && !options.name) {
       return {
         success: false,
         build: buildResult,
@@ -209,6 +224,8 @@ export async function runBuild(options: BuildCommandOptions = {}): Promise<Build
     if (debug) {
       console.log(`[debug] isMainBranch: ${config.isMainBranch}`);
       console.log(`[debug] tinybirdBranch: ${config.tinybirdBranch}`);
+      console.log(`[debug] effectiveBranchName: ${effectiveBranchName}`);
+      console.log(`[debug] nameOverride: ${options.name ?? "(none)"}`);
       console.log(`[debug] tokenOverride: ${!!options.tokenOverride}`);
     }
 
@@ -217,7 +234,7 @@ export async function runBuild(options: BuildCommandOptions = {}): Promise<Build
     // Get or create the Tinybird branch and use its token
     if (!options.tokenOverride) {
       if (debug) {
-        console.log(`[debug] Getting/creating Tinybird branch: ${config.tinybirdBranch}`);
+        console.log(`[debug] Getting/creating Tinybird branch: ${effectiveBranchName}`);
       }
       try {
         const tinybirdBranch = await getOrCreateBranch(
@@ -225,21 +242,21 @@ export async function runBuild(options: BuildCommandOptions = {}): Promise<Build
             baseUrl: config.baseUrl,
             token: config.token,
           },
-          config.tinybirdBranch!
+          effectiveBranchName!
         );
 
         if (!tinybirdBranch.token) {
           return {
             success: false,
             build: buildResult,
-            error: `Branch '${config.tinybirdBranch}' was created but no token was returned.`,
+            error: `Branch '${effectiveBranchName}' was created but no token was returned.`,
             durationMs: Date.now() - startTime,
           };
         }
 
         effectiveToken = tinybirdBranch.token;
         if (debug) {
-          console.log(`[debug] Using branch token for branch: ${config.tinybirdBranch}`);
+          console.log(`[debug] Using branch token for branch: ${effectiveBranchName}`);
         }
 
         // Get workspace name for dashboard URL
@@ -247,11 +264,11 @@ export async function runBuild(options: BuildCommandOptions = {}): Promise<Build
           baseUrl: config.baseUrl,
           token: config.token,
         });
-        const dashboardUrl = getBranchDashboardUrl(config.baseUrl, workspace.name, config.tinybirdBranch!) ?? undefined;
+        const dashboardUrl = getBranchDashboardUrl(config.baseUrl, workspace.name, effectiveBranchName!) ?? undefined;
 
         branchInfo = {
           gitBranch: config.gitBranch,
-          tinybirdBranch: config.tinybirdBranch,
+          tinybirdBranch: effectiveBranchName,
           wasCreated: tinybirdBranch.wasCreated ?? false,
           dashboardUrl,
           isLocal: false,

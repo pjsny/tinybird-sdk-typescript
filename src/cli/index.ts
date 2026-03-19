@@ -270,6 +270,7 @@ function createCli(): Command {
     .option("--debug", "Show debug output including API requests/responses")
     .option("--local", "Use local Tinybird container")
     .option("--branch", "Use Tinybird cloud with branches")
+    .option("-n, --name <name>", "Override branch name")
     .action(async (options) => {
       if (options.debug) {
         process.env.TINYBIRD_DEBUG = "1";
@@ -286,6 +287,7 @@ function createCli(): Command {
       const result = await runBuild({
         dryRun: options.dryRun,
         devModeOverride,
+        name: options.name,
       });
 
       const { build, deploy, branchInfo } = result;
